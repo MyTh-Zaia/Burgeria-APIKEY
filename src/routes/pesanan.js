@@ -2,6 +2,8 @@ const express = require('express');
 const pool = require('../db');
 const { wajibLogin } = require('../auth');
 const { ambilPesanan } = require('../pesananQuery');
+const { buatTransaksi } = require('../midtrans');
+const bayar = require('../bayar');
 
 const router = express.Router();
 router.use(wajibLogin);
@@ -18,11 +20,6 @@ function kesalahan(res, err) {
   console.error(err);
   res.status(500).json({ message: 'Terjadi kesalahan pada server.' });
 }
-const tanggalKode = () => {
-  const d = new Date();
-  return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-};
-
 // POST /api/pesanan
 // body: { items: [{idMenu, jumlah}], tipe: "ambil"|"antar", alamat, catatan, metode: "tunai"|"online" }
 // Harga dan total dihitung SERVER dari tabel menu (angka dari aplikasi tidak dipercaya).
@@ -90,7 +87,7 @@ router.post('/', async (req, res) => {
       const online = metode === 'online';
       const [p] = await conn.query(
         'INSERT INTO pesanan (id_user, id_alamat, tipe_pesanan, status, total_harga, catatan) VALUES (?, ?, ?, ?, ?, ?)',
-        [req.user.idUser, idAlamat, tipe, online ? 'diproses' : 'menunggu', total, catatan || null]
+        [req.user.idUser, idAlamat, tipe, 'menunggu', total, catatan || null]
       );
       idPesanan = p.insertId;
 
@@ -104,12 +101,30 @@ router.post('/', async (req, res) => {
       }
 
       if (online) {
-        // SIMULASI Midtrans Sandbox: dianggap langsung lunas. Diganti transaksi Midtrans sungguhan nanti.
+        const orderId = `ORD-${idPesanan}-${Date.now()}`;
+        const [[u]] = await conn.query('SELECT nama, email FROM users WHERE id_user = ?', [req.user.idUser]);
+        let snap;
+        try {
+          snap = await buatTransaksi({
+            orderId,
+            total,
+            nama: u.nama,
+            email: u.email,
+            items: menus.map((m) => ({
+              id: m.id_menu,
+              harga: Math.round(m.harga),
+              jumlah: gabung.get(m.id_menu),
+              nama: m.nama_menu,
+            })),
+          });
+        } catch (e) {
+          throw gagal(502, 'Gagal membuat transaksi Midtrans: ' + e.message);
+        }
         await conn.query(
           `INSERT INTO pembayaran
-             (id_pesanan, metode, status_bayar, jumlah_bayar, waktu_bayar, order_id_gateway, transaction_id, tipe_pembayaran)
-           VALUES (?, 'online', 'lunas', ?, NOW(), ?, ?, 'qris')`,
-          [idPesanan, total, `ORD-${idPesanan}-${tanggalKode()}`, `SBX-${String(idPesanan).padStart(6, '0')}`]
+             (id_pesanan, metode, status_bayar, jumlah_bayar, order_id_gateway, snap_token, batas_bayar)
+           VALUES (?, 'online', 'menunggu', 0, ?, ?, ?)`,
+          [idPesanan, orderId, snap.token, new Date(Date.now() + 24 * 60 * 60 * 1000)]
         );
       } else {
         await conn.query(
@@ -136,6 +151,7 @@ router.post('/', async (req, res) => {
 // GET /api/pesanan  -> pesanan milik pengguna yang sedang login
 router.get('/', async (req, res) => {
   try {
+    await bayar.sinkronUser(req.user.idUser);
     res.json(await ambilPesanan('WHERE p.id_user = ?', [req.user.idUser]));
   } catch (err) {
     kesalahan(res, err);
@@ -161,10 +177,11 @@ router.post('/:id/batal', async (req, res) => {
         [id]
       );
       await conn.query(
-        "UPDATE pembayaran SET status_bayar = 'dibatalkan' WHERE id_pesanan = ? AND status_bayar = 'belum_bayar'",
+        "UPDATE pembayaran SET status_bayar = 'dibatalkan' WHERE id_pesanan = ? AND status_bayar IN ('belum_bayar', 'menunggu')",
         [id]
       );
       await conn.commit();
+      bayar.batalkanDiMidtrans(id);
     } catch (e) {
       await conn.rollback();
       throw e;

@@ -15,7 +15,7 @@ async function ambilPesanan(whereSql = '', params = []) {
   const [rows] = await pool.query(
     `SELECT p.id_pesanan, p.tipe_pesanan, p.status, p.total_harga, p.catatan, p.waktu_pesan,
             a.alamat_lengkap, u.nama, u.email,
-            b.metode, b.status_bayar, b.waktu_bayar, b.order_id_gateway, b.tipe_pembayaran,
+            b.metode, b.status_bayar, b.waktu_bayar, b.order_id_gateway, b.tipe_pembayaran, b.snap_token,
             r.rating, r.komentar
      FROM pesanan p
      JOIN users u ON u.id_user = p.id_user
@@ -55,6 +55,10 @@ async function ambilPesanan(whereSql = '', params = []) {
     emailPemesan: r.email,
     namaPemesan: r.nama,
     waktuBayar: formatWaktu(r.waktu_bayar),
+    redirectUrl:
+      r.status_bayar === 'menunggu' && r.snap_token
+        ? 'https://app.sandbox.midtrans.com/snap/v4/redirection/' + r.snap_token
+        : null,
   }));
 }
 

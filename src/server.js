@@ -5,6 +5,7 @@ const pool = require('./db');
 const menuRoutes = require('./routes/menu');
 const authRoutes = require('./routes/auth');
 const pesananRoutes = require('./routes/pesanan');
+const alamatRoutes = require('./routes/alamat');
 const adminRoutes = require('./routes/admin');
 
 if (!process.env.JWT_SECRET) {
@@ -29,6 +30,7 @@ app.get('/api/health', async (req, res) => {
 app.use('/api', menuRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/pesanan', pesananRoutes);
+app.use('/api/alamat', alamatRoutes);
 app.use('/api/admin', adminRoutes);
 
 app.use((req, res) => res.status(404).json({ message: 'Endpoint tidak ditemukan' }));

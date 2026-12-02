@@ -2,6 +2,7 @@ const express = require('express');
 const pool = require('../db');
 const { wajibLogin, wajibAdmin } = require('../auth');
 const { ambilPesanan } = require('../pesananQuery');
+const bayar = require('../bayar');
 
 const router = express.Router();
 router.use(wajibLogin, wajibAdmin); // semua endpoint di sini khusus admin
@@ -25,6 +26,7 @@ function kesalahan(res, err) {
 // GET /api/admin/pesanan  -> semua pesanan dari semua pelanggan
 router.get('/pesanan', async (req, res) => {
   try {
+    await bayar.sinkronSemua();
     res.json(await ambilPesanan());
   } catch (err) {
     kesalahan(res, err);
@@ -36,19 +38,22 @@ router.post('/pesanan/:id/lanjut', async (req, res) => {
   const id = parseInt(req.params.id, 10);
   try {
     const [rows] = await pool.query(
-      `SELECT p.status, p.tipe_pesanan, b.status_bayar
+      `SELECT p.status, p.tipe_pesanan, b.status_bayar, b.metode
        FROM pesanan p LEFT JOIN pembayaran b ON b.id_pesanan = p.id_pesanan
        WHERE p.id_pesanan = ?`,
       [id]
     );
     if (!rows.length) throw gagal(404, 'Pesanan tidak ditemukan.');
 
-    const { status, tipe_pesanan, status_bayar } = rows[0];
+    const { status, tipe_pesanan, status_bayar, metode } = rows[0];
     const alur = ALUR[tipe_pesanan];
     const i = alur.indexOf(status);
     if (i < 0 || i === alur.length - 1) throw gagal(409, 'Status tidak dapat dilanjutkan.');
 
     const berikut = alur[i + 1];
+    if (metode === 'online' && status_bayar !== 'lunas') {
+      throw gagal(422, 'Menunggu pembayaran online dari pelanggan.');
+    }
     if (berikut === 'selesai' && status_bayar !== 'lunas') {
       throw gagal(422, 'Pembayaran belum lunas. Tandai sudah dibayar dulu.');
     }
@@ -103,10 +108,11 @@ router.post('/pesanan/:id/batal', async (req, res) => {
         [id]
       );
       await conn.query(
-        "UPDATE pembayaran SET status_bayar = 'dibatalkan' WHERE id_pesanan = ? AND status_bayar = 'belum_bayar'",
+        "UPDATE pembayaran SET status_bayar = 'dibatalkan' WHERE id_pesanan = ? AND status_bayar IN ('belum_bayar', 'menunggu')",
         [id]
       );
       await conn.commit();
+      bayar.batalkanDiMidtrans(id);
     } catch (e) {
       await conn.rollback();
       throw e;
